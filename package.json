@@ -1,0 +1,19 @@
+{
+  "name": "@conceptive/codex-strut-adapter",
+  "version": "0.1.0",
+  "description": "Standalone Codex CLI adapter for Strut: native ACP bridge (with /mcp/turns/* + plan checklists + toolset filtering) and zero-dependency codex exec OpenAI-compatible fallback shim.",
+  "type": "module",
+  "main": "./src/index.mjs",
+  "exports": {
+    ".": "./src/index.mjs",
+    "./openai-shim": "./src/codex-openai-shim.mjs",
+    "./acp-bridge": "./src/codex-acp-bridge.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "license": "MIT"
+}
