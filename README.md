@@ -22,10 +22,12 @@ Standalone extraction of Conceptive Desktop's **Codex CLI adapter** for [Strut](
 
 ## Key Alignment Notes with Upstream `stakwork/strut`
 
-1. **Always prefer preset `"codex"` over raw `"codex-acp"` when `npx` is available**: upstream `acp/models`, `_sign-in.ts` (`CLI_SIGN_IN["codex"]`), `AGENT_TITLES`, and container sandboxes (`AGENT_PINS.codex`) all key on preset name `"codex"`.
-2. **Pre-bind loopback HTTP before `createStrut()`** and pass `publicUrl`, `localAgents: true`, `solo: true`, forwarding `/mcp/turns/*` to `strut.app.fetch` **before** host API-key auth.
-3. **`mode`, `cwd`, and `reasoning`**: upstream `job.yaml` passes `mode` (`plan` | `edit` | `auto`) and `cwd` into ACP, whereas `agent.ts` lists `reasoning` in `LOOP_ONLY` (ignored on ACP turns). `buildStrutAcpLaunch()` forwards `mode`/`cwd` on ACP turns and `params.reasoning` on non-ACP turns; `codex-acp-stdio.mjs` also accepts `reasoning_effort` via `session/set_config_option` and `CODEX_REASONING_EFFORT`.
-4. **Structured `sign_in:` recovery**: `parseAcpSignInError()` extracts `{ title, command, message }` from Strut's `SignInRequired` error for one-click login recovery UIs.
+1. **Login-shell `PATH` (`$SHELL -ilc`) for macOS Dock apps**: Dock-launched desktop apps inherit only `/usr/bin:/bin:/usr/sbin:/sbin` and won't see `npx` (Volta/fnm/mise/nvm/Homebrew). Capture the user's login-shell `PATH` before starting Strut so `agent: "codex"` finds `npx`.
+2. **Bundling `@agentclientprotocol/codex-acp@2.2.2` without 318 MB bloat**: `@agentclientprotocol/codex-acp`'s `dist/index.js` is a standalone 1.7 MB zero-dependency JS bundle (Apache-2.0) that reads `process.env.CODEX_PATH`. Desktop apps that already bundle Node 24 + manage the `codex` binary can ship that 1.7 MB file + a launcher setting `CODEX_PATH` (`detectLocalCodexAcp({ bundledCodexAcpLauncherPath })`) for full read/write `codex app-server` ACP with zero `npx`.
+3. **Always prefer preset `"codex"` over raw `"codex-acp"` when `npx` is available**: upstream `acp/models`, `_sign-in.ts` (`CLI_SIGN_IN["codex"]`), `AGENT_TITLES`, and container sandboxes (`AGENT_PINS.codex`) all key on preset name `"codex"`.
+4. **Pre-bind loopback HTTP before `createStrut()`** and pass `publicUrl`, `localAgents: true`, `solo: true`, forwarding `/mcp/turns/*` to `strut.app.fetch` **before** host API-key auth.
+5. **`mode`, `cwd`, and `reasoning`**: upstream `job.yaml` passes `mode` (`plan` | `edit` | `auto`) and `cwd` into ACP, whereas `agent.ts` lists `reasoning` in `LOOP_ONLY` (ignored on ACP turns). `codex-acp-stdio.mjs` maps `session/set_mode` (`read-only` / `workspace-write` / `agent-full-access`) to `--sandbox` (`read-only` / `workspace-write` / `danger-full-access`) and passes `cwd` to `codex exec`.
+6. **Structured `sign_in:` recovery**: `parseAcpSignInError()` extracts `{ title, command, message }` from Strut's `SignInRequired` error for one-click login recovery UIs.
 
 ---
 

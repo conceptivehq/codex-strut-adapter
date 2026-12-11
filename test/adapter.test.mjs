@@ -13,6 +13,7 @@ import {
   buildStrutAcpLaunch,
   createCodexOpenAiServer,
   detectLocalCodexAcp,
+  mapAcpModeToSandbox,
   mapCodexEffort,
   normalizeJobPlanCallback,
   parseAcpSignInError,
@@ -48,10 +49,24 @@ test("detectLocalCodexAcp prefers canonical preset 'codex' over raw 'codex-acp' 
     assert.equal(binOnly.agent, "codex-acp");
     assert.equal(binOnly.isPreset, false);
 
+    const fakeBundledLauncher = path.join(tmp, "codex-acp-launcher.mjs");
+    fs.writeFileSync(fakeBundledLauncher, "// launcher\n");
+    const bundledOfficial = detectLocalCodexAcp({
+      envPath: dirCodexOnly,
+      bundledCodexAcpLauncherPath: fakeBundledLauncher,
+    });
+    assert.equal(bundledOfficial.available, true);
+    assert.equal(bundledOfficial.mode, "acp-bundled-official");
+    assert.ok(bundledOfficial.agent.includes("codex-acp-launcher.mjs"));
+
     const stdioFallback = detectLocalCodexAcp({ envPath: dirCodexOnly });
     assert.equal(stdioFallback.available, true);
     assert.equal(stdioFallback.mode, "acp-stdio-fallback");
     assert.ok(stdioFallback.agent.includes("codex-acp-stdio.mjs"));
+
+    assert.equal(mapAcpModeToSandbox("read-only"), "read-only");
+    assert.equal(mapAcpModeToSandbox("workspace-write"), "workspace-write");
+    assert.equal(mapAcpModeToSandbox("agent-full-access"), "danger-full-access");
 
     const none = detectLocalCodexAcp({ envPath: tmp });
     assert.equal(none.available, false);
@@ -196,10 +211,15 @@ test("codex-acp-stdio.mjs speaks Strut ACP JSON-RPC 2.0, calls HTTP MCP turn doo
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "codex-acp-stdio-test-"));
   const fakeCodex = path.join(tmp, "codex");
   const sessionDir = path.join(tmp, "sessions");
+  const seenInvocationsPath = path.join(tmp, "invocations.jsonl");
   fs.writeFileSync(
     fakeCodex,
     `#!/usr/bin/env node
-const prompt = process.argv[process.argv.length - 1] || "";
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+const sIdx = args.indexOf("--sandbox");
+fs.appendFileSync(${JSON.stringify(seenInvocationsPath)}, JSON.stringify({ sandbox: sIdx >= 0 ? args[sIdx + 1] : null, cwd: process.cwd() }) + "\\n");
+const prompt = args[args.length - 1] || "";
 if (prompt.includes("TRIGGER_AUTH_FAIL")) {
   console.error("Error: not logged in. Run codex login.");
   process.exit(1);
@@ -340,7 +360,8 @@ console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 20, 
     const updatedCfg = await rpc("session/set_config_option", { sessionId: created.sessionId, configId: "model", value: "gpt-5.4" });
     assert.equal(updatedCfg.configOptions.find((o) => o.id === "model").currentValue, "gpt-5.4");
 
-    // Prompt exercises HTTP MCP tools + plan update + final_answer
+    // Prompt exercises HTTP MCP tools + plan update + final_answer (in workspace-write mode by default, then agent-full-access)
+    await rpc("session/set_mode", { sessionId: created.sessionId, modeId: "agent-full-access" });
     const res = await rpc("session/prompt", {
       sessionId: created.sessionId,
       prompt: [{ type: "text", text: "List workflows and summarize." }],
@@ -350,6 +371,10 @@ console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 20, 
     assert.ok(mcpCalls.some((c) => c.name === "final_answer" && /workflow-alpha/.test(c.arguments.text)));
     assert.ok(updates.some((u) => u.sessionUpdate === "plan" && u.entries[0].content === "List workflows"));
     assert.ok(updates.some((u) => u.sessionUpdate === "agent_message_chunk" && /workflow-alpha/.test(u.content.text)));
+    const invs = fs.readFileSync(seenInvocationsPath, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    assert.ok(invs.length >= 2);
+    assert.equal(invs[0].sandbox, "danger-full-access");
+    assert.equal(fs.realpathSync(invs[0].cwd), fs.realpathSync(tmp));
 
     // session/load reloads persisted session cleanly
     const loaded = await rpc("session/load", { sessionId: created.sessionId, cwd: tmp, mcpServers: [] });

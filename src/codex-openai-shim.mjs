@@ -161,19 +161,40 @@ export function parseCodexToolCalls(text, tools) {
   return null;
 }
 
-export function runCodexExec({ binaryPath = "codex", model = "", reasoningEffort = "xhigh", prompt, signal, onReasoning }) {
+const ALLOWED_SANDBOXES = new Set(["read-only", "workspace-write", "danger-full-access"]);
+
+export function mapAcpModeToSandbox(modeId) {
+  const m = String(modeId || "").trim().toLowerCase();
+  if (m === "agent-full-access" || m === "bypasspermissions" || m === "auto") return "danger-full-access";
+  if (m === "workspace-write" || m === "acceptedits" || m === "edit" || m === "default") return "workspace-write";
+  return "read-only";
+}
+
+export function runCodexExec({
+  binaryPath = "codex",
+  model = "",
+  reasoningEffort = "xhigh",
+  sandbox = "read-only",
+  cwd = "",
+  prompt,
+  signal,
+  onReasoning,
+}) {
   if (isDisallowedClaudeModel("codex", model, "")) {
     return Promise.reject(new Error("Anthropic / Claude models are disabled by policy."));
   }
   return new Promise((resolve, reject) => {
     const codexEffort = mapCodexEffort(reasoningEffort);
+    const effectiveSandbox = ALLOWED_SANDBOXES.has(String(sandbox || "").trim())
+      ? String(sandbox).trim()
+      : "read-only";
     const args = [
       "exec",
       "--ignore-user-config",
       "--ephemeral",
       "--json",
       "--sandbox",
-      "read-only",
+      effectiveSandbox,
       "--skip-git-repo-check",
       "--color",
       "never",
@@ -192,7 +213,11 @@ export function runCodexExec({ binaryPath = "codex", model = "", reasoningEffort
     }
     args.push(prompt);
 
-    const child = spawn(binaryPath, args, { stdio: ["ignore", "pipe", "pipe"] });
+    const spawnOpts = { stdio: ["ignore", "pipe", "pipe"] };
+    if (cwd && typeof cwd === "string" && cwd.trim()) {
+      spawnOpts.cwd = cwd.trim();
+    }
+    const child = spawn(binaryPath, args, spawnOpts);
     let stdoutBuf = "";
     let stderrBuf = "";
     let agentMessage = "";

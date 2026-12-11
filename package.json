@@ -1,6 +1,6 @@
 {
   "name": "@conceptive/codex-strut-adapter",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Standalone Codex CLI adapter for Strut: native ACP bridge, zero-dep ACP stdio server (with /mcp/turns/* HTTP MCP + session/load + configOptions + plan updates), and OpenAI-compatible codex exec fallback shim.",
   "type": "module",
   "main": "./src/index.mjs",

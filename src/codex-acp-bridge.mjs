@@ -43,19 +43,24 @@ export function findExecutableOnPath(binName, envPath = process.env.PATH || "") 
  *   1. Explicit `explicitCmd` override (if set, non-Claude checked).
  *   2. Canonical Strut preset `"codex"` when `npx` is on PATH (preserves `acp/models`,
  *      `CLI_SIGN_IN["codex"]`, `AGENT_TITLES["codex"]`, and sandbox pin parity).
- *   3. Raw `"codex-acp"` binary if installed without `npx`.
- *   4. Zero-dep bundled `node "<codex-acp-stdio.mjs>"` ACP server if `codex` CLI is on PATH
- *      (when `allowStdioFallback !== false`).
- *   5. Otherwise returns `available: false` (`openai-shim-fallback`).
+ *   3. Bundled official `@agentclientprotocol/codex-acp` launcher (`node "<launcher>"`)
+ *      when `npx` is absent and a local `codex` binary is installed (full read/write
+ *      `codex app-server` ACP with zero `npx` dependency).
+ *   4. Raw `"codex-acp"` binary if installed without `npx`.
+ *   5. Zero-dep bundled `node "<codex-acp-stdio.mjs>"` ACP server (honoring `session/set_mode`
+ *      sandbox & `cwd`) if `codex` CLI is on PATH (when `allowStdioFallback !== false`).
+ *   6. Otherwise returns `available: false` (`openai-shim-fallback`).
  */
 export function detectLocalCodexAcp({
   explicitCmd = process.env.CONCEPTIVE_CODEX_ACP_CMD || "",
   envPath = process.env.PATH || "",
   nodePath = process.execPath,
   codexBinaryPath = "",
+  bundledCodexAcpLauncherPath = "",
   stdioScriptPath = BUNDLED_CODEX_ACP_STDIO,
   allowStdioFallback = true,
 } = {}) {
+  const quote = (p) => (/\s/.test(p) ? `"${p}"` : p);
   const explicit = String(explicitCmd || "").trim();
   if (explicit) {
     if (isDisallowedClaudeModel(explicit, "", "")) {
@@ -66,16 +71,24 @@ export function detectLocalCodexAcp({
   if (findExecutableOnPath("npx", envPath)) {
     return { available: true, agent: "codex", mode: "acp-preset-npx", isPreset: true };
   }
-  if (findExecutableOnPath("codex-acp", envPath)) {
-    return { available: true, agent: "codex-acp", mode: "acp-binary", isPreset: false };
-  }
   const hasCodexCli = Boolean(
     (codexBinaryPath && findExecutableOnPath(codexBinaryPath, envPath)) ||
     findExecutableOnPath("codex", envPath),
   );
+  if (hasCodexCli && bundledCodexAcpLauncherPath && fs.existsSync(bundledCodexAcpLauncherPath)) {
+    const nodeBin = nodePath || "node";
+    return {
+      available: true,
+      agent: `${quote(nodeBin)} ${quote(bundledCodexAcpLauncherPath)}`,
+      mode: "acp-bundled-official",
+      isPreset: false,
+    };
+  }
+  if (findExecutableOnPath("codex-acp", envPath)) {
+    return { available: true, agent: "codex-acp", mode: "acp-binary", isPreset: false };
+  }
   if (allowStdioFallback && hasCodexCli && stdioScriptPath && fs.existsSync(stdioScriptPath)) {
     const nodeBin = nodePath || "node";
-    const quote = (p) => (/\s/.test(p) ? `"${p}"` : p);
     return {
       available: true,
       agent: `${quote(nodeBin)} ${quote(stdioScriptPath)}`,

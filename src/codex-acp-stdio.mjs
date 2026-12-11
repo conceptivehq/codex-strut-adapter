@@ -24,6 +24,7 @@ import { fileURLToPath } from "node:url";
 import {
   formatMessagesForCodex,
   isDisallowedClaudeModel,
+  mapAcpModeToSandbox,
   mapCodexEffort,
   parseCodexToolCalls,
   runCodexExec,
@@ -368,6 +369,8 @@ export function createCodexAcpHandler(opts = {}) {
             binaryPath: codexBinaryPath,
             model: !session.model || session.model === "default" || session.model === "codex-default" ? "" : session.model,
             reasoningEffort: session.reasoningEffort || defaultEffort,
+            sandbox: mapAcpModeToSandbox(session.modeId),
+            cwd: session.cwd || "",
             prompt: promptText,
             signal: ac.signal,
           });
