@@ -1,31 +1,31 @@
 # codex-strut-adapter
 
-Standalone extraction of Conceptive Desktop's **Codex CLI adapter** for [Strut](https://github.com/stakwork/strut), shared for side-by-side comparison with Strut's native ACP implementation (`src/steps/lib/acp/prompt.ts` + `src/turn-doors.ts`).
+Standalone extraction of Conceptive Desktop's **Codex CLI adapter** for [Strut](https://github.com/stakwork/strut), aligned 1:1 with Strut's native ACP contract (`src/steps/lib/acp/prompt.ts`, `agents.ts`, `models.ts`, `_sign-in.ts`, and `src/turn-doors.ts`).
 
 > **Model policy:** Strictly non-Claude / non-Anthropic (Codex CLI & OpenAI-compatible non-Claude models only).
 
 ---
 
-## Two Transports, One Interface
+## Three Transports, One Contract
 
-| Capability | Native Strut ACP (`src/codex-acp-bridge.mjs`) | Codex CLI OpenAI Shim (`src/codex-openai-shim.mjs`) |
-|---|---|---|
-| **How it runs** | `input.agent: "codex"` → Strut `acp/prompt` spawns `@agentclientprotocol/codex-acp` over stdio JSON-RPC 2.0 | Loopback HTTP `/v1/chat/completions` server invoking `codex exec --json --ephemeral --sandbox read-only` |
-| **Strut tools** | Served natively via Strut's per-turn HTTP MCP door (`POST /mcp/turns/<id>` with scoped `turnToken`) | Injected as compact JSON schemas in prompt; JSON `{"tool_calls":[...]}` parsed into OpenAI `tool_calls` (stream + JSON) |
-| **Plan checklist** | Native ACP `plan` updates → `planUpdate()` → `jobCallback` (`job.update`, `kind: "status"`) | Explicit `job/status` tool calls → same `job.update` shape |
-| **Session memory** | ACP `session/new` & `session/load` persisted under `<dataDir>/acp/sessions/` | Strut `SessionStore` appends turns via OpenAI chat history |
-| **Toolset filtering** | `applyToolFilter(baseTools, { allow, deny })` applied to `params.tools` | Same `params.tools` filter |
-| **When used** | Default whenever `codex-acp` or `npx` is on `PATH` | Automatic zero-dependency fallback on desktop Macs without `npx` |
+| Capability | Native Strut ACP (`src/codex-acp-bridge.mjs`) | Zero-Dep ACP Stdio (`src/codex-acp-stdio.mjs`) | OpenAI HTTP Shim (`src/codex-openai-shim.mjs`) |
+|---|---|---|---|
+| **How it runs** | `input.agent: "codex"` → Strut `acp/prompt` spawns `@agentclientprotocol/codex-acp@2.2.2` | `input.agent: "node codex-acp-stdio.mjs"` → JSON-RPC 2.0 stdio ACP server wrapping `codex exec --json` | Loopback HTTP `/v1/chat/completions` server invoking `codex exec --json --ephemeral --sandbox read-only` |
+| **Strut tools** | Native per-turn HTTP MCP door (`POST /mcp/turns/<id>` with scoped `turnToken`) | Native per-turn HTTP MCP door (`initialize` + `tools/list` + `tools/call` on `/mcp/turns/<id>`) | Prompt-injected compact JSON schemas → OpenAI `tool_calls` (JSON + SSE) |
+| **Models & config** | Preset `"codex"` unlocks `acp/models`, `CLI_SIGN_IN["codex"]`, `AGENT_TITLES`, & sandbox pins | `configOptions` (`category: "model"` + `reasoning_effort`) + legacy `session/set_model` | `model` + `reasoning_effort` → `-c model_reasoning_effort=...` |
+| **Plan checklist** | Native ACP `plan` updates → `planUpdate()` → `jobCallback` (`job.update`, `kind: "status"`) | Mirrors `job/status` items as native ACP `session/update` (`plan`) | Explicit `job/status` tool calls |
+| **Session memory** | ACP `session/new` & `session/load` under `<dataDir>/acp/sessions/` | ACP `session/new` & `session/load` (in-memory + optional `CODEX_ACP_SESSION_DIR`) | Strut `SessionStore` chat history |
+| **Auth errors** | ACP `-32000` → `sign_in: Codex is not signed in. Run \`codex login\`...` (`parseAcpSignInError`) | Emits ACP `-32000` (`AUTH_REQUIRED`) when `codex exec` reports unauthenticated | HTTP 400 error message |
+| **When used** | Primary when `npx` is on `PATH` (prefers canonical preset `"codex"`) | Zero-dep ACP fallback when `npx` / `codex-acp` is absent but `codex` CLI is installed | Zero-dep OpenAI fallback for `llm` / non-ACP `agent` loop steps |
 
 ---
 
-## Key Integration Details for Embedded Hosts
+## Key Alignment Notes with Upstream `stakwork/strut`
 
-When embedding `createStrut()` behind a custom loopback HTTP server (rather than calling `strut.listen()`), two small details make native ACP + Strut MCP turn doors work cleanly:
-
-1. **Pre-bind the loopback port before `createStrut()`** and pass `publicUrl: "http://127.0.0.1:<port>"`, `localAgents: true`, `solo: true` so `createTurnDoors` has a reachable base URL.
-2. **Forward `/mcp/turns/*` to `strut.app.fetch` BEFORE your host's `API_KEY` check**, because each turn door authenticates with its own short-lived `turnToken` bearer header.
-3. **Pass both `callback` and `jobCallback`** on `/workflows/orchestrator/run` and `/workflows/job/run` so live ACP `plan` updates (`event: "job.update"`, `kind: "status"`) reach your host UI immediately.
+1. **Always prefer preset `"codex"` over raw `"codex-acp"` when `npx` is available**: upstream `acp/models`, `_sign-in.ts` (`CLI_SIGN_IN["codex"]`), `AGENT_TITLES`, and container sandboxes (`AGENT_PINS.codex`) all key on preset name `"codex"`.
+2. **Pre-bind loopback HTTP before `createStrut()`** and pass `publicUrl`, `localAgents: true`, `solo: true`, forwarding `/mcp/turns/*` to `strut.app.fetch` **before** host API-key auth.
+3. **`mode`, `cwd`, and `reasoning`**: upstream `job.yaml` passes `mode` (`plan` | `edit` | `auto`) and `cwd` into ACP, whereas `agent.ts` lists `reasoning` in `LOOP_ONLY` (ignored on ACP turns). `buildStrutAcpLaunch()` forwards `mode`/`cwd` on ACP turns and `params.reasoning` on non-ACP turns; `codex-acp-stdio.mjs` also accepts `reasoning_effort` via `session/set_config_option` and `CODEX_REASONING_EFFORT`.
+4. **Structured `sign_in:` recovery**: `parseAcpSignInError()` extracts `{ title, command, message }` from Strut's `SignInRequired` error for one-click login recovery UIs.
 
 ---
 

@@ -1,22 +1,30 @@
 /**
  * Strut ACP Alignment Bridge for Codex (and other non-Claude ACP agents).
  *
- * Shows the exact wiring Conceptive Desktop uses to pair Strut's native ACP
- * implementation (`src/steps/lib/acp/prompt.ts` + `src/turn-doors.ts`) with:
- *   1. Pre-bound loopback `publicUrl` so `/mcp/turns/<id>` works even when a host
- *      mounts `strut.app.fetch` behind its own Node HTTP server.
- *   2. Forwarding `/mcp/turns/*` BEFORE host API-key auth (turn doors carry their
- *      own scoped one-turn bearer `turnToken`).
+ * Aligns 1:1 with upstream `stakwork/strut` (`src/steps/lib/acp/prompt.ts`,
+ * `agents.ts`, `models.ts`, `_sign-in.ts`, and `src/turn-doors.ts`):
+ *   1. Prefers the canonical Strut preset `"codex"` whenever `npx` is on PATH
+ *      so `acp/models`, `CLI_SIGN_IN["codex"]` (`codex login`), `AGENT_TITLES`,
+ *      and container sandbox resolution (`AGENT_PINS.codex`) all work cleanly;
+ *      falls back to raw `"codex-acp"` or our zero-dep `codex-acp-stdio.mjs`
+ *      ACP server (or `codex-openai-shim.mjs`) when `npx` is absent.
+ *   2. Pre-bound loopback `publicUrl` + forwarding `/mcp/turns/*` BEFORE host
+ *      API-key auth (turn doors carry their own scoped one-turn `turnToken`).
  *   3. `jobCallback` relay converting ACP `plan` updates (`job.update { kind: "status" }`)
  *      into live checklist UI events.
- *   4. Optional toolset filtering (`allow` / `deny` globs) while preserving required
- *      orchestration/status tools.
- *   5. Automatic fallback to `codex-openai-shim.mjs` on machines without `npx` / `codex-acp`.
+ *   4. Structured `sign_in:` parser (`parseAcpSignInError`) matching Strut's `_sign-in.ts`.
+ *   5. Optional `mode` (`plan` | `edit` | `auto`), `cwd`, `reasoning` (non-ACP), and
+ *      `params.tools` filtering (`allow` / `deny` globs).
  */
 
 import fs from "node:fs";
 import path from "node:path";
-import { isDisallowedClaudeModel } from "./codex-openai-shim.mjs";
+import { fileURLToPath } from "node:url";
+import { isDisallowedClaudeModel, normalizeEffort } from "./codex-openai-shim.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+export const BUNDLED_CODEX_ACP_STDIO = path.join(__dirname, "codex-acp-stdio.mjs");
+export const ALLOWED_ACP_MODES = new Set(["plan", "edit", "auto"]);
 
 export function findExecutableOnPath(binName, envPath = process.env.PATH || "") {
   if (!binName) return null;
@@ -30,21 +38,52 @@ export function findExecutableOnPath(binName, envPath = process.env.PATH || "") 
   return null;
 }
 
-export function detectLocalCodexAcp({ explicitCmd = process.env.CONCEPTIVE_CODEX_ACP_CMD || "", envPath = process.env.PATH || "" } = {}) {
+/**
+ * Resolves the best non-Claude Codex ACP agent string for Strut's `input.agent`:
+ *   1. Explicit `explicitCmd` override (if set, non-Claude checked).
+ *   2. Canonical Strut preset `"codex"` when `npx` is on PATH (preserves `acp/models`,
+ *      `CLI_SIGN_IN["codex"]`, `AGENT_TITLES["codex"]`, and sandbox pin parity).
+ *   3. Raw `"codex-acp"` binary if installed without `npx`.
+ *   4. Zero-dep bundled `node "<codex-acp-stdio.mjs>"` ACP server if `codex` CLI is on PATH
+ *      (when `allowStdioFallback !== false`).
+ *   5. Otherwise returns `available: false` (`openai-shim-fallback`).
+ */
+export function detectLocalCodexAcp({
+  explicitCmd = process.env.CONCEPTIVE_CODEX_ACP_CMD || "",
+  envPath = process.env.PATH || "",
+  nodePath = process.execPath,
+  codexBinaryPath = "",
+  stdioScriptPath = BUNDLED_CODEX_ACP_STDIO,
+  allowStdioFallback = true,
+} = {}) {
   const explicit = String(explicitCmd || "").trim();
   if (explicit) {
     if (isDisallowedClaudeModel(explicit, "", "")) {
       throw new Error("Anthropic / Claude agents are disabled by policy.");
     }
-    return { available: true, agent: explicit, mode: "acp-explicit" };
-  }
-  if (findExecutableOnPath("codex-acp", envPath)) {
-    return { available: true, agent: "codex-acp", mode: "acp-binary" };
+    return { available: true, agent: explicit, mode: "acp-explicit", isPreset: explicit === "codex" };
   }
   if (findExecutableOnPath("npx", envPath)) {
-    return { available: true, agent: "codex", mode: "acp-npx" };
+    return { available: true, agent: "codex", mode: "acp-preset-npx", isPreset: true };
   }
-  return { available: false, agent: null, mode: "openai-shim-fallback" };
+  if (findExecutableOnPath("codex-acp", envPath)) {
+    return { available: true, agent: "codex-acp", mode: "acp-binary", isPreset: false };
+  }
+  const hasCodexCli = Boolean(
+    (codexBinaryPath && findExecutableOnPath(codexBinaryPath, envPath)) ||
+    findExecutableOnPath("codex", envPath),
+  );
+  if (allowStdioFallback && hasCodexCli && stdioScriptPath && fs.existsSync(stdioScriptPath)) {
+    const nodeBin = nodePath || "node";
+    const quote = (p) => (/\s/.test(p) ? `"${p}"` : p);
+    return {
+      available: true,
+      agent: `${quote(nodeBin)} ${quote(stdioScriptPath)}`,
+      mode: "acp-stdio-fallback",
+      isPreset: false,
+    };
+  }
+  return { available: false, agent: null, mode: "openai-shim-fallback", isPreset: false };
 }
 
 export function matchesToolPattern(toolName, pattern) {
@@ -73,13 +112,44 @@ export function applyToolFilter(baseTools, toolFilter, requiredTools = []) {
 }
 
 /**
- * Builds the `POST /workflows/orchestrator/run` (or `/workflows/job/run`) launch payload
+ * Parses Strut's canonical `SignInRequired` error message (`src/steps/lib/acp/_sign-in.ts`):
+ *   `sign_in: Codex is not signed in. Run \`codex login\` in a terminal, then try again.`
+ * Returns structured fields for one-click login recovery UI, or `null` for non-auth errors.
+ */
+export function parseAcpSignInError(errOrMessage) {
+  const raw = typeof errOrMessage === "string"
+    ? errOrMessage
+    : String(errOrMessage?.message || errOrMessage?.error || "");
+  const m = raw.match(/\bsign_in:\s*([^\n]+)/i);
+  if (!m) return null;
+  const text = m[1].trim();
+  const titleMatch = text.match(/^(.+?)\s+is not signed in\b/i);
+  const cmdMatch = text.match(/`([^`]+)`/);
+  return {
+    isSignInRequired: true,
+    code: "acp_sign_in_required",
+    title: titleMatch ? titleMatch[1].trim() : "Codex",
+    command: cmdMatch ? cmdMatch[1].trim() : "codex login",
+    message: text,
+  };
+}
+
+/**
+ * Builds the `POST /workflows/orchestrator/run` or `/workflows/job/run` launch payload
  * aligned with Strut's native ACP + `jobCallback` contract.
+ *
+ * Note on `reasoning`: upstream Strut's `agent.ts` lists `reasoning` in `LOOP_ONLY`
+ * (ignored on ACP turns — only Strut's built-in loop and `codex-openai-shim.mjs` read
+ * `params.reasoning` / `reasoning_effort`). For ACP turns we omit `params.reasoning`
+ * unless explicitly running on Strut's loop (`transport: "openai-shim"`).
  */
 export function buildStrutAcpLaunch({
   prompt,
   session,
   model = "",
+  mode = "",
+  cwd = "",
+  reasoning = "",
   callbackUrl,
   baseTools = [],
   requiredTools = ["job/start", "job/continue", "job/status"],
@@ -92,20 +162,27 @@ export function buildStrutAcpLaunch({
     throw new Error("Anthropic / Claude models are disabled by policy.");
   }
   const cleanModel = String(model || "").trim();
+  const cleanMode = ALLOWED_ACP_MODES.has(String(mode || "").trim()) ? String(mode).trim() : "";
+  const cleanCwd = String(cwd || "").trim();
+  const cleanReasoning = reasoning ? normalizeEffort(reasoning, "") : "";
   const enableAcp = useAcp !== false && Boolean(acpDetection?.available && acpDetection?.agent);
   const filteredTools = toolFilter ? applyToolFilter(baseTools, toolFilter, requiredTools) : null;
 
   return {
     transport: enableAcp ? "acp" : "openai-shim",
+    acpMode: acpDetection?.mode || "openai-shim-fallback",
     body: {
       input: {
         prompt,
         ...(session ? { session } : {}),
         ...(enableAcp ? { agent: acpDetection.agent } : {}),
-        ...(enableAcp && cleanModel && cleanModel !== "codex-default" ? { model: cleanModel } : {}),
+        ...(enableAcp && cleanModel && cleanModel !== "codex-default" && cleanModel !== "default" ? { model: cleanModel } : {}),
+        ...(enableAcp && cleanMode ? { mode: cleanMode } : {}),
+        ...(cleanCwd ? { cwd: cleanCwd } : {}),
       },
       params: {
         model: fallbackModel,
+        ...(!enableAcp && cleanReasoning && cleanReasoning !== "default" ? { reasoning: cleanReasoning } : {}),
         ...(filteredTools ? { tools: filteredTools } : {}),
       },
       ...(callbackUrl ? { callback: { url: callbackUrl }, jobCallback: { url: callbackUrl } } : {}),
